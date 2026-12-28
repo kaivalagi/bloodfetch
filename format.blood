@@ -1,0 +1,163 @@
+/// Pure formatting and text-probing helpers shared by bloodfetch modules.
+namespace bloodfetch.format
+
+/// Formats a fixed-point value with 0 or 2 decimal places.
+pub fn fixed(v: f64, digits: u8) -> str {
+    let out = ""
+    std.text.push_f64(mut out, v, digits)
+    out
+}
+
+/// Binary size like `11.49 GiB` or `0 B`.
+pub fn bytes(n: u64) -> str {
+    let v = n.to_f64()
+    let i = 0u64
+    while v >= 1024.0 && i < 5u64 {
+        v /= 1024.0
+        i += 1u64
+    }
+    let out = fixed(v, if i == 0u64 { 0u8 } else { 2u8 })
+    out.push(" ")
+    out.push(unit(i))
+    out
+}
+
+priv fn unit(i: u64) -> str {
+    if i == 0u64 { "B" }
+    else if i == 1u64 { "KiB" }
+    else if i == 2u64 { "MiB" }
+    else if i == 3u64 { "GiB" }
+    else if i == 4u64 { "TiB" }
+    else { "PiB" }
+}
+
+/// Formats MHz as GHz, e.g. `4980` -> `4.98 GHz`.
+pub fn hz(mhz: u64) -> str {
+    let out = fixed(mhz.to_f64() / 1000.0, 2u8)
+    out.push(" GHz")
+    out
+}
+
+/// Formats a percentage from `used` and `total` without integer overflow.
+pub fn percent(used: u64, total: u64) -> str {
+    if total == 0u64 { return "0%" }
+    let p = ((used.to_f64() / total.to_f64()) * 100.0 + 0.5).to_u64()
+    "$p%"
+}
+
+/// Formats seconds like `5 days, 9 hours, 22 mins`.
+pub fn uptime(sec: u64) -> str {
+    let d = sec / 86400u64
+    let h = (sec % 86400u64) / 3600u64
+    let m = (sec % 3600u64) / 60u64
+    let out = ""
+    if d > 0u64 {
+        std.text.push_u64(mut out, d)
+        out.push(if d == 1u64 { " day" } else { " days" })
+    }
+    if h > 0u64 {
+        if out.len() > 0u64 { out.push(", ") }
+        std.text.push_u64(mut out, h)
+        out.push(if h == 1u64 { " hour" } else { " hours" })
+    }
+    if m > 0u64 || out.len() == 0u64 {
+        if out.len() > 0u64 { out.push(", ") }
+        std.text.push_u64(mut out, m)
+        out.push(if m == 1u64 { " min" } else { " mins" })
+    }
+    out
+}
+
+/// Looks up `KEY=value` or `Key: value` in text, returning the trimmed value.
+pub fn field_value(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with(key) {
+            let rest = line[key.len()..].trim_start()
+            if rest.starts_with("=") || rest.starts_with(":") {
+                let v = rest[1..]
+                return Option<str>.Some(v.trim().clone())
+            }
+        }
+    }
+    Option<str>.None
+}
+
+/// Removes matching surrounding double quotes from an os-release value.
+pub fn unquote(s: str) -> str {
+    if s.len() >= 2u64 && s.starts_with("\"") && s.ends_with("\"") {
+        let inner = s[1..s.len() - 1u64]
+        inner.clone()
+    } else {
+        s
+    }
+}
+
+/// Returns the first non-empty line of `text`.
+pub fn first_line(text: str) -> Option<str> {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.len() > 0u64 { return Option<str>.Some(t.clone()) }
+    }
+    Option<str>.None
+}
+
+/// Last path segment, e.g. `/bin/zsh` -> `zsh`.
+pub fn basename(path: str) -> str {
+    let s = path.trim()
+    let at = try {
+        std.text.rfind(s, "/")?
+    } catch {
+        std.NotFound {} => return s
+    }
+    let tail = s[at + 1u64..]
+    if tail.len() > 0u64 { tail.clone() } else { s }
+}
+
+/// Splits a module list on `:` and `,`, trimming entries and skipping empties.
+pub fn module_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(":") {
+        for item in part.split(",") {
+            let t = item.trim()
+            if t.len() > 0u64 { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+test "bytes formats binary sizes" {
+    assert bytes(0u64) == "0 B"
+    assert bytes(1024u64) == "1.00 KiB"
+    assert bytes(12038643712u64) == "11.21 GiB"
+}
+
+test "fixed and percent" {
+    assert fixed(4.98, 2u8) == "4.98"
+    assert fixed(1024.0, 0u8) == "1024"
+    assert percent(1150u64, 3124u64) == "37%"
+    assert percent(0u64, 0u64) == "0%"
+}
+
+test "uptime formats days hours mins" {
+    assert uptime(0u64) == "0 mins"
+    assert uptime(3661u64) == "1 hour, 1 min"
+    assert uptime(466342u64) == "5 days, 9 hours, 32 mins"
+}
+
+test "field_value and unquote" {
+    let text = "NAME=\"NixOS\"\nPRETTY_NAME=\"NixOS 27.05 (Axolotl)\"\nMemTotal: 32758344 kB\n"
+    assert (field_value(text, "NAME") ?? "") == "\"NixOS\""
+    assert unquote(field_value(text, "PRETTY_NAME") ?? "") == "NixOS 27.05 (Axolotl)"
+    assert (field_value(text, "MemTotal") ?? "") == "32758344 kB"
+}
+
+test "basename and module_list" {
+    assert basename("/usr/bin/zsh") == "zsh"
+    assert basename("zsh") == "zsh"
+    let names = module_list("os:cpu, memory : ::gpu")
+    assert names.len() == 4u64
+    assert names[0u64] == "os"
+    assert names[1u64] == "cpu"
+    assert names[2u64] == "memory"
+    assert names[3u64] == "gpu"
+}

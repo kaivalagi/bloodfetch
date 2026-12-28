@@ -1,0 +1,118 @@
+/// Built-in ASCII logos, `none`/`auto` selection, file loading, and color placeholders.
+namespace bloodfetch.logo
+
+/// Original Blood-themed ASCII logo lines; `${1}`..`${9}` are color placeholders.
+pub const BLOOD_LINES: [str; 7] = [
+    r#"  ${1}   .-"""-."#,
+    r#"  ${2}  /  ___  \"#,
+    r#"  ${3} |  /   \  |"#,
+    r#"  ${4} | |  o  | |"#,
+    r#"  ${5} |  \___/  |"#,
+    r#"  ${6}  \       /"#,
+    r#"  ${7}   '-...-'"#,
+]
+
+/// Minimal Nix-inspired snowflake logo lines.
+pub const NIXOS_LINES: [str; 7] = [
+    r#"  ${1}   \ | /"#,
+    r#"  ${2}  -- * --"#,
+    r#"  ${3}   / | \"#,
+    r#"  ${4}  \  |  /"#,
+    r#"  ${5} --  *  --"#,
+    r#"  ${6}  /  |  \"#,
+    r#"  ${7}   \ | /"#,
+]
+
+/// Generic Linux-inspired ASCII logo lines.
+pub const LINUX_LINES: [str; 7] = [
+    r#"  ${1}    .--."#,
+    r#"  ${2}   |o_o |"#,
+    r#"  ${3}   |:_/ |"#,
+    r#"  ${4}  //   \ \"#,
+    r#"  ${5} (|     | )"#,
+    r#"  ${6}/'\_   _/`\"#,
+    r#"  ${7}\___)=(___/"#,
+]
+
+/// Joins fixed-size logo lines into a single block.
+pub fn join_lines(lines: [str; 7]) -> str {
+    let out = ""
+    let i = 0u64
+    while i < 7u64 {
+        out.push(lines[i])
+        out.push("\n")
+        i += 1u64
+    }
+    out.trim_end()
+}
+
+/// Returns a built-in logo by name (defaults to `blood`).
+pub fn builtin(name: str) -> str {
+    if name == "nixos" { join_lines(NIXOS_LINES) }
+    else if name == "linux" { join_lines(LINUX_LINES) }
+    else { join_lines(BLOOD_LINES) }
+}
+
+/// Selects and renders a logo line block, honoring color mode and config.
+pub fn load(choice: Option<str>, cfg: bloodfetch.config.Config, color: bool) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let want = choice ?? cfg.logo_type
+    if want == "none" {
+        return ""
+    }
+    let art = if choice is .Some(c) && c != "auto" && c != "blood" && c != "nixos" && c != "linux" && c != "ascii" && c != "file" {
+        read_file(c)
+    } else if cfg.logo_type == "file" {
+        read_file(cfg.logo_source)
+    } else {
+        let name = if choice is .Some(c) && c != "auto" { c } else { if cfg.logo_type == "ascii" { cfg.logo_source } else { "blood" } }
+        builtin(name)
+    }
+    colorize(art, cfg.logo_colors, color)
+}
+
+/// Reads a logo from a file path, returning empty text if unreadable.
+pub fn read_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if path.len() == 0u64 { return "" }
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("bloodfetch: cannot read logo $path: ${std.sys.IoKind.message(kind)}")
+            ""
+        },
+        std.Malformed {} => {
+            std.sys.Stdio.eprintln("bloodfetch: invalid UTF-8 in logo $path")
+            ""
+        },
+    }
+}
+
+/// Substitutes `${1}`..`${9}` with ANSI SGR codes or strips them when color is off.
+pub fn colorize(art: str, palette: str, color: bool) -> str {
+    let esc = std.text.from_scalar(27u32)
+    let out = art.trim_end().clone()
+    let custom = bloodfetch.module.columns(palette)
+    let i = 1u64
+    while i <= 9u64 {
+        let placeholder = "$${$i}"
+        let code = if i <= custom.len() {
+            custom[i - 1u64]
+        } else {
+            "${30u64 + i}"
+        }
+        let repl = if color { "$esc[${code}m" } else { "" }
+        out = std.text.replace(out, placeholder, repl)
+        i += 1u64
+    }
+    if color && out.len() > 0u64 {
+        out.push("$esc[0m")
+    }
+    out
+}
+
+test "builtin logos and color placeholder substitution" {
+    assert builtin("nixos") == join_lines(NIXOS_LINES)
+    assert builtin("unknown") == join_lines(BLOOD_LINES)
+    assert colorize("$${1}hi", "", false) == "hi"
+    assert colorize("$${1}hi", "", true).contains("[31mhi")
+}

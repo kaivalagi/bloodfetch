@@ -1,0 +1,56 @@
+/// Command-line options mirroring fastfetch's commonly used flags.
+namespace bloodfetch.cli
+
+/// Options accepted by `bloodfetch`.
+@derive(cli.Command)
+@cli.Command(about: "Fast, configurable system information tool written in Blood")
+pub struct Options {
+    /// Load configuration from this TOML file.
+    @cli.Command(short: "c", long: "config", help: "Path to TOML config file")
+    pub config: Option<str>,
+
+    /// Colon- or comma-separated modules to display (overrides config).
+    @cli.Command(short: "s", long: "show-modules", help: "Modules to show, e.g. os:cpu:memory")
+    pub show_modules: Option<str>,
+
+    /// Output format: default or json.
+    @cli.Command(long: "format", help: "Output format (default, json)")
+    pub format: Option<str>,
+
+    /// Pipe mode: auto, true, or false.
+    @cli.Command(long: "pipe", help: "Pipe mode (auto, true, false)")
+    pub pipe: Option<str>,
+
+    /// Color mode: auto, always, or never.
+    @cli.Command(long: "color", help: "Color mode (auto, always, never)")
+    pub color: Option<str>,
+
+    /// Logo selection: auto, none, built-in name, or file path.
+    @cli.Command(short: "l", long: "logo", help: "Logo: auto, none, name, or file path")
+    pub logo: Option<str>,
+
+    /// Write a starter TOML configuration file.
+    @cli.Command(long: "gen-config", help: "Write a starter TOML config to this path")
+    pub gen_config: Option<str>,
+
+    /// List available module names.
+    @cli.Command(long: "list-modules", help: "List available module names")
+    pub list_modules: bool = false,
+}
+
+/// Parses command-line arguments into options.
+priv fn parse(args: Vec<str>) -> Options fails { cli.Usage } {
+    cli.parse_versioned<Options>("bloodfetch", "0.1.0", args)?
+}
+
+test "parses fastfetch-style flags" {
+    let opts = try {
+        parse(["-s", "os:cpu:memory", "--format", "json", "--color", "never", "-l", "none"])?
+    } catch {
+        cli.Usage { .. } => Options { config: Option<str>.None, show_modules: Option<str>.None, format: Option<str>.None, pipe: Option<str>.None, color: Option<str>.None, logo: Option<str>.None, gen_config: Option<str>.None, list_modules: false }
+    }
+    assert (opts.show_modules ?? "") == "os:cpu:memory"
+    assert (opts.format ?? "") == "json"
+    assert (opts.color ?? "") == "never"
+    assert (opts.logo ?? "") == "none"
+}

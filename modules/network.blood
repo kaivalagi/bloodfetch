@@ -1,0 +1,38 @@
+/// Network modules from `ip` and /etc/resolv.conf.
+namespace bloodfetch.modules.network
+
+/// First global IPv4 address from `ip -4 -o addr`, with its interface name.
+pub fn localip(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Process } fails { bloodfetch.module.ModuleError } {
+    let out = bloodfetch.module.run_cmd("ip", ["-4", "-o", "addr"])?
+    for line in out.lines() {
+        if !line.contains("scope global") { continue }
+        let cols = bloodfetch.module.columns(line)
+        if cols.len() < 4u64 { continue }
+        let iface = cols[1u64]
+        let cidr = cols[3u64]
+        if iface.len() > 0u64 && cidr.contains("/") {
+            return bloodfetch.module.single("localip", "Local IP ($iface)", cidr)
+        }
+    }
+    fail bloodfetch.module.missing("no global IPv4 address")
+}
+
+/// Nameservers from /etc/resolv.conf.
+pub fn dns(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/etc/resolv.conf")?
+    let servers = ""
+    for line in text.lines() {
+        let t = line.trim()
+        if t.starts_with("nameserver") {
+            let cols = bloodfetch.module.columns(t)
+            if cols.len() >= 2u64 {
+                if servers.len() > 0u64 { servers.push(", ") }
+                servers.push(cols[1u64])
+            }
+        }
+    }
+    if servers.len() == 0u64 {
+        fail bloodfetch.module.missing("no nameservers")
+    }
+    bloodfetch.module.single("dns", "DNS", servers)
+}

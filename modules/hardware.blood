@@ -1,0 +1,196 @@
+/// Hardware modules sourced from /proc, /sys, lspci, and df.
+namespace bloodfetch.modules.hardware
+
+/// CPU model, logical core count, and peak frequency from /proc/cpuinfo.
+pub fn cpu(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/cpuinfo")?
+    let model = ""
+    let cores = 0u64
+    let max_mhz = 0u64
+    for line in text.lines() {
+        if line.starts_with("model name") {
+            if model.len() == 0u64 {
+                model = bloodfetch.format.field_value(line, "model name") ?? ""
+            }
+        } else if line.starts_with("processor") {
+            cores += 1u64
+        } else if line.starts_with("cpu MHz") {
+            let raw = bloodfetch.format.field_value(line, "cpu MHz") ?? ""
+            let mhz = try {
+                std.num.parse_f64(raw)?
+            } catch {
+                std.Malformed {} => 0.0
+            }
+            let m = mhz.to_u64()
+            if m > max_mhz { max_mhz = m }
+        }
+    }
+    if model.len() == 0u64 {
+        fail bloodfetch.module.missing("CPU model unavailable")
+    }
+    let base = if cores > 0u64 { "$model ($cores)" } else { model }
+    if max_mhz > 0u64 {
+        bloodfetch.module.single("cpu", "CPU", "$base @ ${bloodfetch.format.hz(max_mhz)}")
+    } else {
+        bloodfetch.module.single("cpu", "CPU", base)
+    }
+}
+
+/// GPU name from `lspci`, cleaned of vendor boilerplate and revision tags.
+pub fn gpu(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Process } fails { bloodfetch.module.ModuleError } {
+    let out = bloodfetch.module.run_cmd("lspci", [])?
+    let name = ""
+    for line in out.lines() {
+        if line.contains("VGA compatible controller:") || line.contains("3D controller:") || line.contains("Display controller:") {
+            name = after_colon(line)
+            break
+        }
+    }
+    if name.len() == 0u64 {
+        fail bloodfetch.module.missing("no PCI GPU found")
+    }
+    name = std.text.replace(name, "Corporation ", "")
+    let rev = try {
+        std.text.find(name, " (rev ")?
+    } catch {
+        std.NotFound {} => name.len()
+    }
+    let clean = name[0..rev].trim()
+    bloodfetch.module.single("gpu", "GPU", clean)
+}
+
+priv fn after_colon(s: str) -> str {
+    let at = try {
+        std.text.find(s, ": ")?
+    } catch {
+        std.NotFound {} => return ""
+    }
+    let tail = s[at + 2u64..]
+    tail.trim()
+}
+
+/// Physical memory used / total from /proc/meminfo.
+pub fn memory(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/meminfo")?
+    let total_kb = read_kb(text, "MemTotal")
+    if total_kb == 0u64 {
+        fail bloodfetch.module.missing("MemTotal unavailable")
+    }
+    let avail_kb = read_kb(text, "MemAvailable")
+    let used_kb = if total_kb > avail_kb { total_kb - avail_kb } else { 0u64 }
+    let total = total_kb * 1024u64
+    let used = used_kb * 1024u64
+    let val = "${bloodfetch.format.bytes(used)} / ${bloodfetch.format.bytes(total)} (${bloodfetch.format.percent(used, total)})"
+    bloodfetch.module.single("memory", "Memory", val)
+}
+
+/// Swap space used / total from /proc/meminfo.
+pub fn swap(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/meminfo")?
+    let total_kb = read_kb(text, "SwapTotal")
+    if total_kb == 0u64 {
+        fail bloodfetch.module.missing("no swap")
+    }
+    let free_kb = read_kb(text, "SwapFree")
+    let used_kb = if total_kb > free_kb { total_kb - free_kb } else { 0u64 }
+    let total = total_kb * 1024u64
+    let used = used_kb * 1024u64
+    let val = "${bloodfetch.format.bytes(used)} / ${bloodfetch.format.bytes(total)} (${bloodfetch.format.percent(used, total)})"
+    bloodfetch.module.single("swap", "Swap", val)
+}
+
+priv fn read_kb(text: str, key: str) -> u64 {
+    let raw = bloodfetch.format.field_value(text, key) ?? ""
+    let num = ""
+    for part in raw.split(" ") {
+        if part.len() > 0u64 {
+            num = part.trim()
+            break
+        }
+    }
+    try {
+        std.text.parse_u64(num)?
+    } catch {
+        std.Malformed {} => 0u64,
+        std.Overflow {} => 0u64,
+    }
+}
+
+/// Top-level physical filesystems from /proc/mounts, sized by `df -B1`.
+pub fn disk(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs, std.sys.Process } fails { bloodfetch.module.ModuleError } {
+    let mounts = bloodfetch.module.read_text("/proc/mounts")?
+    let targets: Vec<str> = []
+    let sources: Vec<str> = []
+    for line in mounts.lines() {
+        let cols = bloodfetch.module.columns(line)
+        if cols.len() < 3u64 { continue }
+        let source = cols[0u64].clone()
+        let target = cols[1u64].clone()
+        let fs = cols[2u64].clone()
+        if !known_fs(fs) { continue }
+        if !top_level(target) { continue }
+        if target == "/boot" || target.starts_with("/boot/") || target == "/efi" || target.starts_with("/efi/") { continue }
+        let seen_source = false
+        for s in sources {
+            if s == source { seen_source = true }
+        }
+        if seen_source { continue }
+        let seen_target = false
+        for t in targets {
+            if t == target { seen_target = true }
+        }
+        if !seen_target {
+            targets.push(target)
+            sources.push(source)
+        }
+    }
+    if targets.len() == 0u64 {
+        fail bloodfetch.module.missing("no physical mounts")
+    }
+    let df = bloodfetch.module.run_cmd("df", ["-B1", "--output=size,used,fstype,target"])?
+    let fields: Vec<bloodfetch.module.Field> = []
+    let i = 0u64
+    while i < df.len() {
+        let end = try {
+            std.text.find_from(df, "\n", i)?
+        } catch {
+            std.NotFound {} => df.len()
+        }
+        let line = df[i..end].trim()
+        let cols = bloodfetch.module.columns(line)
+        if cols.len() == 4u64 {
+            let size = try { std.text.parse_u64(cols[0u64])? } catch { std.Malformed {} => 0u64, std.Overflow {} => 0u64 }
+            let used = try { std.text.parse_u64(cols[1u64])? } catch { std.Malformed {} => 0u64, std.Overflow {} => 0u64 }
+            let fs = cols[2u64]
+            let target = cols[3u64]
+            if size > 0u64 && contains(targets, target) {
+                let val = "${bloodfetch.format.bytes(used)} / ${bloodfetch.format.bytes(size)} (${bloodfetch.format.percent(used, size)}) - $fs"
+                fields.push(bloodfetch.module.Field { key: "Disk ($target)", value: val })
+            }
+        }
+        if end >= df.len() { break }
+        i = end + 1u64
+    }
+    if fields.len() == 0u64 {
+        fail bloodfetch.module.missing("df returned no matching mounts")
+    }
+    bloodfetch.module.many("disk", move fields)
+}
+
+priv fn contains(xs: Vec<str>, want: str) -> bool {
+    for x in xs {
+        if x == want { return true }
+    }
+    false
+}
+
+priv fn top_level(mount: str) -> bool {
+    if mount == "/" { return true }
+    if !mount.starts_with("/") { return false }
+    let rest = mount[1..]
+    !rest.contains("/") && rest.len() > 0u64
+}
+
+priv fn known_fs(fs: str) -> bool {
+    fs == "btrfs" || fs == "zfs" || fs == "ext4" || fs == "ext3" || fs == "xfs" || fs == "f2fs" || fs == "ntfs" || fs == "vfat"
+}

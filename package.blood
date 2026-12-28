@@ -1,0 +1,6 @@
+Package {
+    name: "bloodfetch"
+    version: "0.1.0"
+    entry: "bloodfetch.main"
+    deps: [Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }]
+}

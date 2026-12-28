@@ -1,0 +1,79 @@
+namespace bloodfetch
+
+/// Program entry: CLI -> config -> module collection -> render -> stdout.
+pub fn main() -> u8
+needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    cli.run_as<bloodfetch.cli.Options>("bloodfetch", "0.1.0") { opts =>
+        run(opts)
+    }
+}
+
+/// Executes one run with parsed options.
+pub fn run(opts: bloodfetch.cli.Options) -> u8
+needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if opts.list_modules {
+        let list = ""
+        for name in bloodfetch.module.NAMES {
+            list.push(name)
+            list.push("\n")
+        }
+        return write_out(list)
+    }
+    if opts.gen_config is .Some(path) {
+        return try {
+            std.sys.write_text(path, bloodfetch.config.STARTER)?
+            write_out("wrote $path\n")
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("bloodfetch: cannot write $path: ${std.sys.IoKind.message(kind)}")
+                1u8
+            },
+        }
+    }
+    let loaded = try {
+        Option<bloodfetch.config.Config>.Some(bloodfetch.config.load(opts.config)?)
+    } catch {
+        config.Error { .. } => Option<bloodfetch.config.Config>.None,
+    }
+    let cfg = match move loaded {
+        .Some(c) => c,
+        .None => {
+            std.sys.Stdio.eprintln("bloodfetch: cannot load config")
+            return 1u8
+        },
+    }
+    let raw_modules = opts.show_modules ?? cfg.modules
+    let names = bloodfetch.format.module_list(raw_modules)
+    let results: Vec<bloodfetch.module.ModuleResult> = []
+    for name in names {
+        let res = bloodfetch.module.collect(name, cfg)
+        if res is .Some(r) {
+            results.push(r)
+        }
+    }
+    let format = opts.format ?? "default"
+    if format == "json" {
+        return write_out("${bloodfetch.render.render_json(results)}\n")
+    }
+    let pipe = opts.pipe ?? cfg.pipe
+    let color_mode = opts.color ?? cfg.color
+    let piped = pipe == "true" || (pipe == "auto" && !std.sys.Stdio.is_tty(1))
+    let no_color = (std.sys.Env.var("NO_COLOR") ?? "").len() > 0u64
+    let color = color_mode == "always" || (color_mode == "auto" && !piped && !no_color)
+    let logo_choice = opts.logo
+    let logo = if piped && logo_choice is .None && cfg.logo_type == "auto" {
+        ""
+    } else {
+        bloodfetch.logo.load(logo_choice, cfg, color)
+    }
+    write_out(bloodfetch.render.render_text(results, cfg, logo, color))
+}
+
+priv fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_or_broken_pipe(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}

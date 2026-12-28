@@ -1,0 +1,136 @@
+/// Two-column logo + key/value renderer, ANSI tinting, and JSON output.
+namespace bloodfetch.render
+
+/// ANSI ESC character.
+pub fn esc() -> str {
+    std.text.from_scalar(27u32)
+}
+
+/// Tints a key with bold cyan when color is enabled.
+pub fn key_tint(key: str, color: bool) -> str {
+    if !color { return key.clone() }
+    let e = esc()
+    "$e[1;36m$key$e[0m"
+}
+
+/// Renders collected module results as aligned terminal text.
+pub fn render_text(results: Vec<bloodfetch.module.ModuleResult>, cfg: bloodfetch.config.Config, logo: str, color: bool) -> str {
+    let lines: Vec<str> = []
+    for r in results {
+        if r.error is .Some(msg) {
+            let e = esc()
+            let line = "$e[1;31m"
+            line.push(r.name)
+            line.push("$e[0m: ")
+            line.push(msg)
+            lines.push(line)
+            continue
+        }
+        for f in r.fields {
+            if f.key.len() == 0u64 {
+                if f.value.contains("\n") {
+                    for row in f.value.split("\n") {
+                        lines.push(row.clone())
+                    }
+                } else {
+                    lines.push(f.value.clone())
+                }
+            } else {
+                let tinted = key_tint(f.key, color)
+                lines.push("$tinted: ${f.value}")
+            }
+        }
+    }
+    if lines.len() == 0u64 { return "" }
+    if logo.len() == 0u64 {
+        return join_lines(lines)
+    }
+    let art: Vec<str> = []
+    let logo_width = 0u64
+    for line in logo.lines() {
+        art.push(line.clone())
+        if line.len() > logo_width { logo_width = line.len() }
+    }
+    if art.len() == 0u64 {
+        return join_lines(lines)
+    }
+    let gap = cfg.gap.to_u64()
+    let left = logo_width + gap
+    let out = ""
+    let n = if lines.len() > art.len() { lines.len() } else { art.len() }
+    let i = 0u64
+    while i < n {
+        let left_text = if i < art.len() { pad_right(art[i], left) } else { spaces(left) }
+        if i < lines.len() {
+            out.push(left_text)
+            out.push(lines[i])
+        } else {
+            out.push(art[i])
+        }
+        out.push("\n")
+        i += 1u64
+    }
+    out
+}
+
+/// Renders collected module results as pretty JSON.
+pub fn render_json(results: Vec<bloodfetch.module.ModuleResult>) -> str {
+    std.json.encode_pretty(results)
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn spaces(n: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < n {
+        out.push(" ")
+        i += 1u64
+    }
+    out
+}
+
+priv fn join_lines(lines: Vec<str>) -> str {
+    let out = ""
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+test "renders aligned keys and decor lines" {
+    let cfg = bloodfetch.config.Config { modules: "", pipe: "auto", color: "never", separator: "", show_errors: false, gap: 2u16, logo_type: "", logo_source: "", logo_colors: "", custom_key: "", custom_command: "", command_key: "", command_command: "" }
+    let results: Vec<bloodfetch.module.ModuleResult> = [
+        bloodfetch.module.single("title", "", "mark@host"),
+        bloodfetch.module.single("os", "OS", "NixOS 27.05 x86_64"),
+        bloodfetch.module.single("kernel", "Kernel", "Linux 6.12.121"),
+    ]
+    let out = render_text(results, cfg, "", false)
+    assert out == "mark@host\nOS: NixOS 27.05 x86_64\nKernel: Linux 6.12.121\n"
+}
+
+test "renders logo beside info lines" {
+    let cfg = bloodfetch.config.Config { modules: "", pipe: "auto", color: "never", separator: "", show_errors: false, gap: 2u16, logo_type: "", logo_source: "", logo_colors: "", custom_key: "", custom_command: "", command_key: "", command_command: "" }
+    let results: Vec<bloodfetch.module.ModuleResult> = [
+        bloodfetch.module.single("os", "OS", "NixOS"),
+        bloodfetch.module.single("kernel", "Kernel", "Linux"),
+    ]
+    let out = render_text(results, cfg, "XX\nYY", false)
+    assert out == "XX  OS: NixOS\nYY  Kernel: Linux\n"
+}
+
+test "renders pretty JSON" {
+    let results: Vec<bloodfetch.module.ModuleResult> = [
+        bloodfetch.module.single("os", "OS", "NixOS"),
+    ]
+    let out = render_json(results)
+    assert out.contains("\"name\": \"os\"")
+    assert out.contains("\"value\": \"NixOS\"")
+}

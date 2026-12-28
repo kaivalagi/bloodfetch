@@ -1,0 +1,31 @@
+/// Decorative modules: separator, blank line, and ANSI color palette.
+namespace bloodfetch.modules.decor
+
+/// Horizontal rule under the title.
+pub fn separator(cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult {
+    bloodfetch.module.single("separator", "", cfg.separator)
+}
+
+/// Empty line between module groups.
+pub fn break_line(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult {
+    bloodfetch.module.single("break", "", "")
+}
+
+/// Two-row 16-color block footer, matching fastfetch's `colors` module.
+pub fn colors(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult {
+    let esc = std.text.from_scalar(27u32)
+    let row1 = "$esc["
+    let row2 = "$esc["
+    let i = 0u64
+    while i < 8u64 {
+        std.text.push_u64(mut row1, 40u64 + i)
+        row1.push("m   ")
+        std.text.push_u64(mut row2, 100u64 + i)
+        row2.push("m   ")
+        i += 1u64
+    }
+    row1.push("$esc[0m")
+    row2.push("$esc[0m")
+    let val = "$row1\n$row2"
+    bloodfetch.module.single("colors", "", val)
+}

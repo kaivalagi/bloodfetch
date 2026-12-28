@@ -1,0 +1,191 @@
+/// Module result types, shared probe helpers, and the explicit module registry.
+namespace bloodfetch.module
+
+/// Error raised by a module probe; `missing` modules are skipped silently.
+pub struct ModuleError {
+    pub message: str,
+    pub missing: bool = false,
+}
+
+/// One `Key: value` row produced by a module.
+@derive(std.Json)
+pub struct Field {
+    pub key: str = "",
+    pub value: str = "",
+}
+
+/// All rows from one named module, or an error message.
+@derive(std.Json)
+pub struct ModuleResult {
+    pub name: str,
+    pub fields: Vec<Field> = [],
+    pub error: Option<str> = .None,
+}
+
+/// Constructs a real probe failure.
+pub fn error(message: str) -> ModuleError {
+    ModuleError { message: message.clone(), missing: false }
+}
+
+/// Constructs a "no data available" condition that hides the module.
+pub fn missing(message: str) -> ModuleError {
+    ModuleError { message: message.clone(), missing: true }
+}
+
+/// Single-field module result.
+pub fn single(name: str, key: str, value: str) -> ModuleResult {
+    ModuleResult { name: name.clone(), fields: [Field { key: key.clone(), value: value.clone() }], error: Option<str>.None }
+}
+
+/// Multi-field module result.
+pub fn many(name: str, move fields: Vec<Field>) -> ModuleResult {
+    ModuleResult { name: name.clone(), fields: move fields, error: Option<str>.None }
+}
+
+/// Error result for display when `show_errors` is enabled.
+pub fn failed(name: str, message: str) -> ModuleResult {
+    ModuleResult { name: name.clone(), fields: [], error: Option<str>.Some(message.clone()) }
+}
+
+/// Reads a UTF-8 text file, converting I/O and UTF-8 errors to a ModuleError.
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { ModuleError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound {
+                fail missing("not found: $path")
+            }
+            fail error("${std.sys.IoKind.message(kind)}: $path")
+        },
+        std.Malformed {} => fail error("invalid UTF-8 in $path"),
+    }
+}
+
+/// Runs a host command and returns its trimmed stdout.
+pub fn run_cmd(program: str, args: [str]) -> str needs { std.sys.Process } fails { ModuleError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.timeout(mut cmd, 3_000_000_000u64)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound {
+                fail missing("command not found: $program")
+            }
+            fail error("${std.sys.IoKind.message(kind)}: $program")
+        },
+    }
+    out.stdout.trim()
+}
+
+/// Returns whether `path` exists on the filesystem.
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Returns the number of non-empty lines in `text`.
+pub fn line_count(text: str) -> u64 {
+    let n = 0u64
+    for line in text.lines() {
+        if line.trim().len() > 0u64 { n += 1u64 }
+    }
+    n
+}
+
+/// Splits whitespace-separated columns of a single line into owned strings.
+pub fn columns(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let i = 0u64
+    while i < line.len() {
+        let b = std.text.byte(line, i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            if cur.len() > 0u64 {
+                out.push(cur)
+                cur = ""
+            }
+        } else {
+            std.text.push_char(mut cur, std.text.Char(b.to_u32()))
+        }
+        i += 1u64
+    }
+    if cur.len() > 0u64 { out.push(cur) }
+    out
+}
+
+/// All supported module names, in canonical order.
+pub const NAMES: [str; 25] = [
+    "title", "separator", "os", "host", "kernel", "uptime", "loadavg",
+    "processes", "packages", "shell", "terminal", "editor", "cpu", "gpu",
+    "memory", "swap", "disk", "localip", "dns", "locale", "datetime",
+    "break", "colors", "custom", "command",
+]
+
+/// Runs one named module, catching probe errors so one failure never aborts the program.
+pub fn collect(name: str, cfg: bloodfetch.config.Config) -> Option<ModuleResult>
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let res = try {
+        Option<ModuleResult>.Some(collect_checked(name, cfg)?)
+    } catch {
+        ModuleError { missing: true, .. } => Option<ModuleResult>.None,
+        ModuleError { message, missing: false } => {
+            if cfg.show_errors {
+                Option<ModuleResult>.Some(failed(name, message))
+            } else {
+                Option<ModuleResult>.None
+            }
+        },
+    }
+    res
+}
+
+/// Dispatches a module name to its implementation.
+pub fn collect_checked(name: str, cfg: bloodfetch.config.Config) -> ModuleResult
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { ModuleError } {
+    if name == "title" { return bloodfetch.modules.system.title(cfg) }
+    if name == "os" { return bloodfetch.modules.system.os(cfg)? }
+    if name == "host" { return bloodfetch.modules.system.host(cfg)? }
+    if name == "kernel" { return bloodfetch.modules.system.kernel(cfg)? }
+    if name == "uptime" { return bloodfetch.modules.system.uptime(cfg)? }
+    if name == "loadavg" { return bloodfetch.modules.system.loadavg(cfg)? }
+    if name == "processes" { return bloodfetch.modules.system.processes(cfg)? }
+    if name == "locale" { return bloodfetch.modules.system.locale(cfg)? }
+    if name == "datetime" { return bloodfetch.modules.system.datetime(cfg)? }
+    if name == "cpu" { return bloodfetch.modules.hardware.cpu(cfg)? }
+    if name == "gpu" { return bloodfetch.modules.hardware.gpu(cfg)? }
+    if name == "memory" { return bloodfetch.modules.hardware.memory(cfg)? }
+    if name == "swap" { return bloodfetch.modules.hardware.swap(cfg)? }
+    if name == "disk" { return bloodfetch.modules.hardware.disk(cfg)? }
+    if name == "shell" { return bloodfetch.modules.software.shell(cfg)? }
+    if name == "packages" { return bloodfetch.modules.software.packages(cfg)? }
+    if name == "terminal" { return bloodfetch.modules.software.terminal(cfg)? }
+    if name == "editor" { return bloodfetch.modules.software.editor(cfg)? }
+    if name == "custom" { return bloodfetch.modules.software.custom(cfg)? }
+    if name == "command" { return bloodfetch.modules.software.command(cfg)? }
+    if name == "localip" { return bloodfetch.modules.network.localip(cfg)? }
+    if name == "dns" { return bloodfetch.modules.network.dns(cfg)? }
+    if name == "separator" { return bloodfetch.modules.decor.separator(cfg) }
+    if name == "break" { return bloodfetch.modules.decor.break_line(cfg) }
+    if name == "colors" { return bloodfetch.modules.decor.colors(cfg) }
+    fail missing("unknown module: $name")
+}
+
+test "columns splits whitespace" {
+    let c = columns("  192.168.10.2/24   inet enp6s0  ")
+    assert c.len() == 3u64
+    assert c[0u64] == "192.168.10.2/24"
+    assert c[1u64] == "inet"
+    assert c[2u64] == "enp6s0"
+}
+
+test "line_count skips blank lines" {
+    assert line_count("a\n\nb\n  \nc\n") == 3u64
+}

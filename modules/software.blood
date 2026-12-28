@@ -1,0 +1,106 @@
+/// Software modules from environment variables, package managers, and custom commands.
+namespace bloodfetch.modules.software
+
+/// Basename of $SHELL.
+pub fn shell(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Env } fails { bloodfetch.module.ModuleError } {
+    let raw = std.sys.Env.var("SHELL") ?? ""
+    if raw.len() == 0u64 {
+        fail bloodfetch.module.missing("SHELL unset")
+    }
+    bloodfetch.module.single("shell", "Shell", bloodfetch.format.basename(raw))
+}
+
+/// Package counts from the detected package manager.
+pub fn packages(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodfetch.module.ModuleError } {
+    if bloodfetch.module.exists("/run/current-system/sw") {
+        let sys_out = try {
+            bloodfetch.module.run_cmd("nix-store", ["-q", "--requisites", "/run/current-system/sw"])?
+        } catch {
+            bloodfetch.module.ModuleError { .. } => {
+                std.sys.Stdio.eprintln("bloodfetch: nix-store unavailable")
+                ""
+            }
+        }
+        let user_out = try {
+            bloodfetch.module.run_cmd("nix-env", ["-q"])?
+        } catch {
+            bloodfetch.module.ModuleError { .. } => {
+                std.sys.Stdio.eprintln("bloodfetch: nix-env unavailable")
+                ""
+            }
+        }
+        let sys = bloodfetch.module.line_count(sys_out)
+        let user = bloodfetch.module.line_count(user_out)
+        if sys > 0u64 || user > 0u64 {
+            let val = "$sys (nix-system), $user (nix-user)"
+            return bloodfetch.module.single("packages", "Packages", val)
+        }
+    }
+    let managers: Vec<(str, [str; 2], str)> = [
+        ("dpkg-query", ["-f", "$${binary:Package}\n"], "dpkg"),
+        ("rpm", ["-qa", ""], "rpm"),
+        ("pacman", ["-Q", ""], "pacman"),
+        ("apk", ["info", ""], "apk"),
+    ]
+    for m in managers {
+        let (prog, args, label) = m
+        let out = try {
+            bloodfetch.module.run_cmd(prog, args)?
+        } catch {
+            bloodfetch.module.ModuleError { .. } => {
+                std.sys.Stdio.eprintln("bloodfetch: package manager unavailable")
+                ""
+            }
+        }
+        let n = bloodfetch.module.line_count(out)
+        if n > 0u64 {
+            return bloodfetch.module.single("packages", "Packages", "$n ($label)")
+        }
+    }
+    fail bloodfetch.module.missing("no supported package manager")
+}
+
+/// Terminal name and version from $TERM_PROGRAM, or $TERM.
+pub fn terminal(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Env } fails { bloodfetch.module.ModuleError } {
+    let name = std.sys.Env.var("TERM_PROGRAM") ?? std.sys.Env.var("TERM") ?? ""
+    if name.len() == 0u64 || name == "unknown" {
+        fail bloodfetch.module.missing("terminal unset")
+    }
+    let ver = std.sys.Env.var("TERM_PROGRAM_VERSION") ?? ""
+    if ver.len() > 0u64 {
+        bloodfetch.module.single("terminal", "Terminal", "$name $ver")
+    } else {
+        bloodfetch.module.single("terminal", "Terminal", name)
+    }
+}
+
+/// Preferred editor from $VISUAL or $EDITOR.
+pub fn editor(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Env } fails { bloodfetch.module.ModuleError } {
+    let raw = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? ""
+    if raw.len() == 0u64 {
+        fail bloodfetch.module.missing("editor unset")
+    }
+    bloodfetch.module.single("editor", "Editor", bloodfetch.format.basename(raw))
+}
+
+/// User-configured custom command from `[custom]` in TOML config.
+pub fn custom(cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Process } fails { bloodfetch.module.ModuleError } {
+    let cmd = cfg.custom_command.trim()
+    if cmd.len() == 0u64 {
+        fail bloodfetch.module.missing("custom command not configured")
+    }
+    let out = bloodfetch.module.run_cmd("sh", ["-c", cmd])?
+    let key = if cfg.custom_key.len() > 0u64 { cfg.custom_key } else { "Custom" }
+    bloodfetch.module.single("custom", key, out)
+}
+
+/// User-configured command module from `[command]` in TOML config.
+pub fn command(cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Process } fails { bloodfetch.module.ModuleError } {
+    let cmd = cfg.command_command.trim()
+    if cmd.len() == 0u64 {
+        fail bloodfetch.module.missing("command not configured")
+    }
+    let out = bloodfetch.module.run_cmd("sh", ["-c", cmd])?
+    let key = if cfg.command_key.len() > 0u64 { cfg.command_key } else { "Command" }
+    bloodfetch.module.single("command", key, out)
+}

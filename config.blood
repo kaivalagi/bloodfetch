@@ -1,0 +1,88 @@
+/// TOML configuration schema and starter config generation.
+namespace bloodfetch.config
+
+/// Flattened TOML configuration; `@derive(config.Config)` fills missing keys from defaults.
+@derive(config.Config)
+pub struct Config {
+    /// Comma-separated module names in display order.
+    pub modules: str = "title,separator,os,host,kernel,uptime,packages,shell,terminal,cpu,gpu,memory,swap,disk,localip,locale,break,colors",
+    @config.Config(key: "display.pipe")
+    pub pipe: str = "auto",
+    @config.Config(key: "display.color")
+    pub color: str = "auto",
+    @config.Config(key: "display.separator")
+    pub separator: str = "-------------",
+    @config.Config(key: "display.show_errors")
+    pub show_errors: bool = false,
+    @config.Config(key: "display.gap")
+    pub gap: u16 = 2u16,
+    @config.Config(key: "logo.type")
+    pub logo_type: str = "auto",
+    @config.Config(key: "logo.source")
+    pub logo_source: str = "",
+    @config.Config(key: "logo.colors")
+    pub logo_colors: str = "",
+    @config.Config(key: "custom.key")
+    pub custom_key: str = "",
+    @config.Config(key: "custom.command")
+    pub custom_command: str = "",
+    @config.Config(key: "command.key")
+    pub command_key: str = "",
+    @config.Config(key: "command.command")
+    pub command_command: str = "",
+}
+
+/// Starter TOML configuration written by `--gen-config`.
+pub const STARTER: str = """
+# bloodfetch configuration (TOML).
+# Module names match fastfetch; order here is display order.
+modules = "title,separator,os,host,kernel,uptime,loadavg,processes,packages,shell,terminal,editor,cpu,gpu,memory,swap,disk,localip,dns,locale,datetime,break,colors"
+
+[display]
+pipe = "auto"       # auto | true | false
+color = "auto"      # auto | always | never
+separator = "-------------"
+show_errors = false
+gap = 2
+
+[logo]
+type = "auto"       # auto | none | ascii | file
+source = ""         # built-in logo name or path when type is ascii/file
+colors = ""         # optional comma-separated ANSI color codes for $${1}..$${9}
+"""
+
+/// Loads TOML config from `path`, falling back to defaults if absent.
+pub fn load(path: Option<str>) -> Config needs { std.sys.Fs } fails { config.Error } {
+    let loader = config.Loader.new()
+    if path is .Some(p) {
+        loader.with_toml_file(p, false)
+    } else {
+        loader
+    }.decode<Config>()?
+}
+
+/// Loads TOML config from an in-memory string (useful for tests).
+priv fn parse(text: str) -> Config fails { config.Error } {
+    config.Loader.new().with_toml_str(text, "config").decode<Config>()?
+}
+
+test "defaults are applied when keys are missing" {
+    let cfg = try { parse("")? } catch {
+        config.Error { .. } => Config { modules: "", pipe: "", color: "", separator: "", show_errors: false, gap: 0u16, logo_type: "", logo_source: "", logo_colors: "", custom_key: "", custom_command: "", command_key: "", command_command: "" }
+    }
+    assert cfg.color == "auto"
+    assert cfg.gap == 2u16
+    assert cfg.separator == "-------------"
+}
+
+test "nested display and logo keys override defaults" {
+    let cfg = try {
+        parse("modules = \"os:cpu\"\n[display]\ncolor = \"never\"\ngap = 4\n[logo]\ntype = \"none\"\n")?
+    } catch {
+        config.Error { .. } => Config { modules: "", pipe: "", color: "", separator: "", show_errors: false, gap: 0u16, logo_type: "", logo_source: "", logo_colors: "", custom_key: "", custom_command: "", command_key: "", command_command: "" }
+    }
+    assert cfg.modules == "os:cpu"
+    assert cfg.color == "never"
+    assert cfg.gap == 4u16
+    assert cfg.logo_type == "none"
+}

@@ -1,0 +1,141 @@
+/// System information modules sourced from /proc, /sys, /etc, env, and the clock.
+namespace bloodfetch.modules.system
+
+/// `user@hostname` title line, matching fastfetch's default title.
+pub fn title(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Env } {
+    let user = std.sys.Env.var("USER") ?? "user"
+    let host = try {
+        std.sys.Env.hostname()?
+    } catch {
+        std.sys.IoError { .. } => "localhost"
+    }
+    bloodfetch.module.single("title", "", "$user@$host")
+}
+
+/// OS name and architecture from /etc/os-release plus `uname -m`.
+pub fn os(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/etc/os-release")?
+    let pretty = bloodfetch.format.unquote(bloodfetch.format.field_value(text, "PRETTY_NAME") ?? "")
+    if pretty.len() == 0u64 {
+        fail bloodfetch.module.missing("PRETTY_NAME not found")
+    }
+    let arch = try {
+        bloodfetch.module.run_cmd("uname", ["-m"])?
+    } catch {
+        bloodfetch.module.ModuleError { .. } => {
+            std.sys.Stdio.eprintln("bloodfetch: uname unavailable")
+            ""
+        },
+    }
+    if arch.len() == 0u64 {
+        bloodfetch.module.single("os", "OS", pretty)
+    } else {
+        bloodfetch.module.single("os", "OS", "$pretty $arch")
+    }
+}
+
+/// Hardware product name from DMI (absent in VMs/containers).
+pub fn host(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = try {
+        bloodfetch.module.read_text("/sys/class/dmi/id/product_name")?
+    } catch {
+        bloodfetch.module.ModuleError { .. } => fail bloodfetch.module.missing("host unavailable")
+    }
+    let name = text.trim()
+    if name.len() == 0u64 {
+        fail bloodfetch.module.missing("host unavailable")
+    }
+    if name == "System Product Name" || name == "To Be Filled By O.E.M." || name == "Default string" || name == "Not Specified" {
+        fail bloodfetch.module.missing("host unavailable")
+    }
+    bloodfetch.module.single("host", "Host", name)
+}
+
+/// Kernel release from /proc/sys/kernel/osrelease.
+pub fn kernel(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/sys/kernel/osrelease")?
+    let release = text.trim()
+    if release.len() == 0u64 {
+        fail bloodfetch.module.missing("kernel unavailable")
+    }
+    bloodfetch.module.single("kernel", "Kernel", "Linux $release")
+}
+
+/// Uptime from /proc/uptime, formatted like fastfetch.
+pub fn uptime(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/uptime")?
+    let first = bloodfetch.module.columns(text)[0u64]
+    let sec = try {
+        std.num.parse_f64(first)?
+    } catch {
+        std.Malformed {} => fail bloodfetch.module.error("malformed /proc/uptime")
+    }
+    bloodfetch.module.single("uptime", "Uptime", bloodfetch.format.uptime(sec.to_u64()))
+}
+
+/// 1/5/15-minute load averages from /proc/loadavg.
+pub fn loadavg(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let text = bloodfetch.module.read_text("/proc/loadavg")?
+    let a = ""
+    let b = ""
+    let c = ""
+    let i = 0u64
+    for part in text.split(" ") {
+        if i == 0u64 { a = part.clone() }
+        else if i == 1u64 { b = part.clone() }
+        else if i == 2u64 { c = part.clone() }
+        i += 1u64
+    }
+    if a.len() == 0u64 || b.len() == 0u64 || c.len() == 0u64 {
+        fail bloodfetch.module.missing("loadavg unavailable")
+    }
+    bloodfetch.module.single("loadavg", "Load Average", "$a, $b, $c")
+}
+
+/// Number of numeric directories in /proc.
+pub fn processes(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Fs } fails { bloodfetch.module.ModuleError } {
+    let entries = try {
+        std.sys.Fs.list("/proc")?
+    } catch {
+        std.sys.IoError { .. } => fail bloodfetch.module.error("cannot list /proc")
+    }
+    let n = 0u64
+    for e in entries {
+        let name = e.name
+        if name.len() > 0u64 && is_digits(name) {
+            n += 1u64
+        }
+    }
+    bloodfetch.module.single("processes", "Processes", "$n")
+}
+
+priv fn is_digits(s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        let b = std.text.byte(s, i)
+        if b < '0' || b > '9' { return false }
+        i += 1u64
+    }
+    s.len() > 0u64
+}
+
+/// Locale from LANG or LC_ALL.
+pub fn locale(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Env } fails { bloodfetch.module.ModuleError } {
+    let lang = std.sys.Env.var("LANG") ?? std.sys.Env.var("LC_ALL") ?? ""
+    if lang.len() == 0u64 || lang == "C" || lang == "C.UTF-8" {
+        fail bloodfetch.module.missing("locale unset")
+    }
+    bloodfetch.module.single("locale", "Locale", lang)
+}
+
+/// Local date and time via the wall clock.
+pub fn datetime(_cfg: bloodfetch.config.Config) -> bloodfetch.module.ModuleResult needs { std.sys.Clock } fails { bloodfetch.module.ModuleError } {
+    let ts = std.sys.Clock.wall()
+    let dt = try {
+        std.time.local(ts)?
+    } catch {
+        std.sys.IoError { .. } => fail bloodfetch.module.error("cannot read local timezone")
+    }
+    let text = std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+    bloodfetch.module.single("datetime", "Date", text)
+}
